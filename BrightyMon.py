@@ -13,11 +13,13 @@ import subprocess
 import threading
 import json
 import os
+import time
 import webbrowser
 
 import tkinter as tk
 from tkinter import ttk
 from tkinter import colorchooser
+from tkinter import messagebox
 
 try:
     import pystray
@@ -29,6 +31,7 @@ except ImportError:
     )
 
 APP_TITLE = "BrightyMon"
+APP_VERSION = "1.1.0"
 MIN_LEVEL = 20
 MAX_LEVEL = 100
 MIN_BLUE = 80
@@ -36,7 +39,13 @@ MAX_BLUE = 100
 DEFAULT_BRIGHTNESS = 100
 DEFAULT_BLUE = 100
 
-CONFIG_FILE = "brightymon_settings.json"
+# Конфиг храним рядом с приложением, чтобы автозапуск с другой рабочей папкой
+# всё равно видел пользовательские настройки.
+if getattr(sys, "frozen", False):
+    _APP_DIR = os.path.dirname(os.path.abspath(sys.executable))
+else:
+    _APP_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_FILE = os.path.join(_APP_DIR, "brightymon_settings.json")
 
 # Цвета по умолчанию из вашей версии + дефолтные значения пресетов
 DEFAULT_SETTINGS = {
@@ -52,7 +61,13 @@ DEFAULT_SETTINGS = {
     "preset_care_b": 70,
     "preset_care_bl": 80,
     "preset_read_b": 80,
-    "preset_read_bl": 90
+    "preset_read_bl": 90,
+    "autostart": False,
+    "schedule_enabled": False,
+    "schedule_mode": "Care",
+    "schedule_on": "22:00",
+    "schedule_off": "07:00",
+    "schedule_transition": 30
 }
 
 def load_settings():
@@ -67,6 +82,101 @@ def load_settings():
 def save_settings(settings):
     with open(CONFIG_FILE, "w", encoding="utf-8") as f:
         json.dump(settings, f, indent=4)
+
+# ---------------------------------------------------------------------------
+# Автозапуск при включении компьютера
+# ---------------------------------------------------------------------------
+
+AUTOSTART_NAME = APP_TITLE
+AUTOSTART_REG_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+
+
+def _launch_command():
+    """Команда для запуска приложения (pythonw + скрипт либо собранный .exe)."""
+    if getattr(sys, "frozen", False):
+        return f'"{sys.executable}"'
+    exe = sys.executable
+    if os.name == "nt":
+        pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+        if os.path.exists(pythonw):
+            exe = pythonw
+    return f'"{exe}" "{os.path.abspath(__file__)}"'
+
+
+def _autostart_desktop_path():
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
+    return os.path.join(base, "autostart", "brightymon.desktop")
+
+
+def autostart_supported():
+    return os.name == "nt" or sys.platform.startswith("linux")
+
+
+def is_autostart_enabled():
+    if os.name == "nt":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, AUTOSTART_REG_KEY) as key:
+                winreg.QueryValueEx(key, AUTOSTART_NAME)
+                return True
+        except (OSError, FileNotFoundError, ImportError):
+            return False
+    if sys.platform.startswith("linux"):
+        return os.path.exists(_autostart_desktop_path())
+    return False
+
+
+def set_autostart(enabled):
+    if os.name == "nt":
+        import winreg
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, AUTOSTART_REG_KEY) as key:
+            if enabled:
+                winreg.SetValueEx(key, AUTOSTART_NAME, 0, winreg.REG_SZ, _launch_command())
+            else:
+                try:
+                    winreg.DeleteValue(key, AUTOSTART_NAME)
+                except FileNotFoundError:
+                    pass
+        return True
+    if sys.platform.startswith("linux"):
+        path = _autostart_desktop_path()
+        if enabled:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(
+                    "[Desktop Entry]\n"
+                    "Type=Application\n"
+                    f"Name={APP_TITLE}\n"
+                    f"Exec={_launch_command()}\n"
+                    "X-GNOME-Autostart-enabled=true\n"
+                )
+        else:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+        return True
+    return False
+
+
+# ---------------------------------------------------------------------------
+# Расписание
+# ---------------------------------------------------------------------------
+
+def parse_hhmm(value, default=(0, 0)):
+    """Преобразует строку "HH:MM" в (часы, минуты)."""
+    try:
+        hours, minutes = str(value).split(":")
+        hours, minutes = int(hours), int(minutes)
+        if 0 <= hours <= 23 and 0 <= minutes <= 59:
+            return hours, minutes
+    except (ValueError, AttributeError):
+        pass
+    return default
+
+
+def format_hhmm(hours, minutes):
+    return f"{int(hours):02d}:{int(minutes):02d}"
 
 # ---------------------------------------------------------------------------
 # Платформенные контроллеры
@@ -200,7 +310,7 @@ class SliderPanel:
         self.settings = settings
         self.suppress = False
 
-        root.title(APP_TITLE)
+        root.title(f"{APP_TITLE} {APP_VERSION}")
         root.overrideredirect(True)
         root.attributes("-topmost", True)
         root.resizable(False, False)
@@ -221,7 +331,7 @@ class SliderPanel:
         title_bar = ttk.Frame(root, height=20, cursor="fleur")
         title_bar.grid(row=0, column=0, sticky="ew")
 
-        self.lbl_title = ttk.Label(title_bar, text="BrightyMon", font=("Segoe UI", 10, "bold italic"), cursor="fleur")
+        self.lbl_title = ttk.Label(title_bar, text=f"{APP_TITLE} {APP_VERSION}", font=("Segoe UI", 10, "bold italic"), cursor="fleur")
         self.lbl_title.pack(side="left", padx=5)
 
         for widget in (title_bar, self.lbl_title):
@@ -343,6 +453,21 @@ class SliderPanel:
         self.apply_preset(DEFAULT_BRIGHTNESS, DEFAULT_BLUE)
         self.controller.reset()
 
+    def set_values(self, brightness, blue):
+        """Применяет значения без вызова пользовательской логики (для планировщика)."""
+        brightness = int(round(brightness))
+        blue = int(round(blue))
+        self.suppress = True
+        try:
+            self.var_b.set(brightness)
+            self.var_bl.set(blue)
+        finally:
+            self.suppress = False
+        self.lbl_b.config(text=f"{brightness}%")
+        self.lbl_bl.config(text=f"{blue}%")
+        self.controller.set_brightness(brightness)
+        self.controller.set_blue(blue)
+
     def position_near_tray(self):
         self.root.update_idletasks()
         w = self.root.winfo_width()
@@ -460,8 +585,76 @@ class SettingsWindow:
         tk.Label(frame_read, text="/", bg=bg, fg=fg).pack(side="left", padx=2)
         tk.Spinbox(frame_read, from_=MIN_BLUE, to=MAX_BLUE, textvariable=self.var_read_bl, width=4).pack(side="left")
 
+        # --- Секция расписания ---
+        row = len(fields) + 3
+        tk.Label(content, text="--- Расписание ---", bg=bg, fg=fg).grid(row=row, column=0, columnspan=2, pady=(10, 5))
+
+        self.var_sched = tk.BooleanVar(value=bool(self.settings.get("schedule_enabled", False)))
+        tk.Checkbutton(
+            content, text="Включить расписание", variable=self.var_sched,
+            bg=bg, fg=fg, activebackground=bg, activeforeground=fg,
+            selectcolor=self.settings["btn_bg"]
+        ).grid(row=row+1, column=0, columnspan=2, sticky="w", pady=2)
+
+        self.var_mode = tk.StringVar(value=self.settings.get("schedule_mode", "Care"))
+        tk.Label(content, text="Режим", bg=bg, fg=fg).grid(row=row+2, column=0, sticky="w", pady=2)
+        mode_menu = tk.OptionMenu(content, self.var_mode, "Care", "Read")
+        mode_menu.config(
+            bg=self.settings["btn_bg"], fg=fg,
+            activebackground=self.settings["btn_active_bg"], activeforeground=fg,
+            highlightthickness=0, width=8
+        )
+        mode_menu["menu"].config(
+            bg=bg, fg=fg, activebackground=self.settings["btn_active_bg"], activeforeground=fg
+        )
+        mode_menu.grid(row=row+2, column=1, sticky="w", pady=2)
+
+        on_h, on_m = parse_hhmm(self.settings.get("schedule_on", "22:00"))
+        off_h, off_m = parse_hhmm(self.settings.get("schedule_off", "07:00"))
+        self.var_on_h = tk.IntVar(value=on_h)
+        self.var_on_m = tk.IntVar(value=on_m)
+        self.var_off_h = tk.IntVar(value=off_h)
+        self.var_off_m = tk.IntVar(value=off_m)
+        self.var_transition = tk.IntVar(value=int(self.settings.get("schedule_transition", 30)))
+
+        def time_editor(parent, r, hour_var, minute_var):
+            frame = tk.Frame(parent, bg=bg)
+            frame.grid(row=r, column=1, sticky="w")
+            tk.Spinbox(frame, from_=0, to=23, width=3, format="%02.0f",
+                       textvariable=hour_var).pack(side="left")
+            tk.Label(frame, text=":", bg=bg, fg=fg).pack(side="left")
+            tk.Spinbox(frame, from_=0, to=59, width=3, format="%02.0f",
+                       textvariable=minute_var).pack(side="left")
+
+        tk.Label(content, text="Включение", bg=bg, fg=fg).grid(row=row+3, column=0, sticky="w", pady=2)
+        time_editor(content, row+3, self.var_on_h, self.var_on_m)
+
+        tk.Label(content, text="Выключение", bg=bg, fg=fg).grid(row=row+4, column=0, sticky="w", pady=2)
+        time_editor(content, row+4, self.var_off_h, self.var_off_m)
+
+        tk.Label(content, text="Время перехода, мин", bg=bg, fg=fg).grid(row=row+5, column=0, sticky="w", pady=2)
+        tk.Spinbox(content, from_=0, to=180, width=6,
+                   textvariable=self.var_transition).grid(row=row+5, column=1, sticky="w")
+
+        tk.Label(
+            content,
+            text="Яркость и синий плавно достигают значений режима\nза указанное время.",
+            bg=bg, fg=fg, justify="left", font=("Segoe UI", 8, "italic")
+        ).grid(row=row+6, column=0, columnspan=2, sticky="w", pady=(2, 0))
+
+        # --- Автозапуск ---
+        self.var_autostart = tk.BooleanVar(value=is_autostart_enabled())
+        autostart_cb = tk.Checkbutton(
+            content, text="Запускать при включении компьютера", variable=self.var_autostart,
+            bg=bg, fg=fg, activebackground=bg, activeforeground=fg,
+            selectcolor=self.settings["btn_bg"]
+        )
+        autostart_cb.grid(row=row+7, column=0, columnspan=2, sticky="w", pady=(10, 2))
+        if not autostart_supported():
+            autostart_cb.config(state="disabled")
+
         btn_frame = tk.Frame(content, bg=bg)
-        btn_frame.grid(row=row+3, column=0, columnspan=2, pady=(15, 0))
+        btn_frame.grid(row=row+8, column=0, columnspan=2, pady=(15, 0))
         
         tk.Button(btn_frame, text="Применить", command=self.apply_changes, width=10, 
                   bg=self.settings["btn_bg"], fg=fg, activebackground=self.settings["btn_active_bg"]).pack(side="left", padx=5)
@@ -480,11 +673,40 @@ class SettingsWindow:
             self.color_labels[key].config(bg=color[1])
 
     def apply_changes(self):
-        self.settings["preset_care_b"] = self.var_care_b.get()
-        self.settings["preset_care_bl"] = self.var_care_bl.get()
-        self.settings["preset_read_b"] = self.var_read_b.get()
-        self.settings["preset_read_bl"] = self.var_read_bl.get()
-        
+        try:
+            care_b = self.var_care_b.get()
+            care_bl = self.var_care_bl.get()
+            read_b = self.var_read_b.get()
+            read_bl = self.var_read_bl.get()
+            on_h, on_m = self.var_on_h.get(), self.var_on_m.get()
+            off_h, off_m = self.var_off_h.get(), self.var_off_m.get()
+            transition = self.var_transition.get()
+        except (tk.TclError, ValueError):
+            messagebox.showerror(APP_TITLE, "Проверьте значения в полях настроек.", parent=self.win)
+            return
+
+        self.settings["preset_care_b"] = max(MIN_LEVEL, min(MAX_LEVEL, care_b))
+        self.settings["preset_care_bl"] = max(MIN_BLUE, min(MAX_BLUE, care_bl))
+        self.settings["preset_read_b"] = max(MIN_LEVEL, min(MAX_LEVEL, read_b))
+        self.settings["preset_read_bl"] = max(MIN_BLUE, min(MAX_BLUE, read_bl))
+
+        self.settings["schedule_enabled"] = bool(self.var_sched.get())
+        self.settings["schedule_mode"] = self.var_mode.get()
+        self.settings["schedule_on"] = format_hhmm(on_h, on_m)
+        self.settings["schedule_off"] = format_hhmm(off_h, off_m)
+        self.settings["schedule_transition"] = max(0, min(180, transition))
+
+        if autostart_supported():
+            desired = bool(self.var_autostart.get())
+            if desired != is_autostart_enabled():
+                try:
+                    set_autostart(desired)
+                except Exception as exc:
+                    messagebox.showerror(
+                        APP_TITLE, f"Не удалось изменить автозапуск:\n{exc}", parent=self.win
+                    )
+            self.settings["autostart"] = desired
+
         save_settings(self.settings)
         self.on_save_callback(self.settings)
         self.win.destroy()
@@ -518,11 +740,15 @@ class TrayApp:
         self.root.withdraw()
         
         self.panel = SliderPanel(self.root, self.controller, self.settings)
-        
+
+        # Текущие значения, применённые планировщиком (None — планировщик не активен)
+        self._sched_last = None
+        self.root.after(1000, self._schedule_tick)
+
         self.icon = pystray.Icon(
             name=APP_TITLE,
             icon=make_icon_image(),
-            title=APP_TITLE,
+            title=f"{APP_TITLE} {APP_VERSION}",
             menu=self._build_menu(),
             default_action=self.on_icon_click,
         )
@@ -555,7 +781,79 @@ class TrayApp:
         self.settings = new_settings
         self.panel.settings = new_settings
         self.panel.apply_theme()
+        self._sched_last = None
         self.panel.show()
+
+    # --- Планировщик расписания -------------------------------------------
+
+    def _schedule_mode_values(self):
+        if self.settings.get("schedule_mode") == "Read":
+            return int(self.settings["preset_read_b"]), int(self.settings["preset_read_bl"])
+        return int(self.settings["preset_care_b"]), int(self.settings["preset_care_bl"])
+
+    def _schedule_tick(self):
+        try:
+            self._apply_schedule()
+        except Exception:
+            pass
+        finally:
+            self.root.after(1000, self._schedule_tick)
+
+    def _apply_schedule(self):
+        if not self.settings.get("schedule_enabled"):
+            if self._sched_last is not None:
+                self._sched_last = None
+                self.panel.set_values(DEFAULT_BRIGHTNESS, DEFAULT_BLUE)
+            return
+
+        on_h, on_m = parse_hhmm(self.settings.get("schedule_on", "22:00"))
+        off_h, off_m = parse_hhmm(self.settings.get("schedule_off", "07:00"))
+        on = on_h * 60 + on_m
+        off = off_h * 60 + off_m
+        if on == off:
+            return
+
+        transition = max(0, int(self.settings.get("schedule_transition", 30)))
+        now_time = time.localtime()
+        now = now_time.tm_hour * 60 + now_time.tm_min + now_time.tm_sec / 60.0
+
+        mode_b, mode_bl = self._schedule_mode_values()
+        base_b, base_bl = DEFAULT_BRIGHTNESS, DEFAULT_BLUE
+
+        def is_active(minute):
+            if on < off:
+                return on <= minute < off
+            return minute >= on or minute < off
+
+        def minutes_since(minute, start):
+            return (minute - start) % 1440.0
+
+        def ease(p):
+            p = max(0.0, min(1.0, p))
+            return p * p * (3 - 2 * p)
+
+        if is_active(now):
+            elapsed = minutes_since(now, on)
+            progress = ease(elapsed / transition) if transition > 0 and elapsed < transition else 1.0
+        else:
+            elapsed = minutes_since(now, off)
+            if transition > 0 and elapsed < transition:
+                progress = 1.0 - ease(elapsed / transition)
+            else:
+                progress = 0.0
+
+        if progress <= 0.0:
+            # Переход обратно завершён: вернуть базовые значения один раз и отпустить управление
+            if self._sched_last is not None:
+                self._sched_last = None
+                self.panel.set_values(base_b, base_bl)
+            return
+
+        b = int(round(base_b + (mode_b - base_b) * progress))
+        bl = int(round(base_bl + (mode_bl - base_bl) * progress))
+        if self._sched_last != (b, bl):
+            self._sched_last = (b, bl)
+            self.panel.set_values(b, bl)
 
     def _quick(self, value):
         self.root.after(0, lambda: self.panel.apply_preset(value, int(round(self.panel.var_bl.get()))))
