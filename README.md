@@ -1,5 +1,7 @@
 # BrightyMon — лёгкий регулятор яркости и синего канала
 
+Версия: **1.1.0**
+
 Компактное приложение для быстрой регулировки **яркости монитора** и **синего канала** («отдых для глаз»).
 
 ## Возможности
@@ -60,4 +62,20 @@ python BrightyMon.py
 pip install pyinstaller
 pyinstaller --onefile --noconsole --name BrightyMon BrightyMon.py
 pyinstaller --onefile --noconsole --name BrightyMon_en BrightyMon_en.py
+```
+
+## Автоматические сборки
+
+Файл `.github/workflows/build.yml` собирает приложение под **Windows**, **Linux** и **macOS**:
+
+- при пуше в `main`/`master` и вручную (`workflow_dispatch`) — готовые архивы доступны в разделе *Actions → Artifacts*;
+- при пуше тега вида `v*` (например, `v1.1.0`) — создаётся GitHub Release с прикреплёнными сборками для всех трёх платформ.
+
+Сборки содержат русскую и английскую версии. Артефакты: `BrightyMon-Windows.zip`, `BrightyMon-Linux.tar.gz`, `BrightyMon-macOS.zip` (два файла — для `BrightyMon.app` и `BrightyMon_en.app`).
+
+Создать релиз вручную:
+
+```
+git tag -a v1.1.0 -m "BrightyMon 1.1.0"
+git push origin v1.1.0
 ```

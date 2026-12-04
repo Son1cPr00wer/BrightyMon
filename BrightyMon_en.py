@@ -31,6 +31,7 @@ except ImportError:
     )
 
 APP_TITLE = "BrightyMon"
+APP_VERSION = "1.1.0"
 MIN_LEVEL = 20
 MAX_LEVEL = 100
 MIN_BLUE = 80
@@ -309,7 +310,7 @@ class SliderPanel:
         self.settings = settings
         self.suppress = False
 
-        root.title(APP_TITLE)
+        root.title(f"{APP_TITLE} {APP_VERSION}")
         root.overrideredirect(True)
         root.attributes("-topmost", True)
         root.resizable(False, False)
@@ -330,7 +331,7 @@ class SliderPanel:
         title_bar = ttk.Frame(root, height=20, cursor="fleur")
         title_bar.grid(row=0, column=0, sticky="ew")
 
-        self.lbl_title = ttk.Label(title_bar, text="BrightyMon", font=("Segoe UI", 10, "bold italic"), cursor="fleur")
+        self.lbl_title = ttk.Label(title_bar, text=f"{APP_TITLE} {APP_VERSION}", font=("Segoe UI", 10, "bold italic"), cursor="fleur")
         self.lbl_title.pack(side="left", padx=5)
 
         for widget in (title_bar, self.lbl_title):
@@ -747,7 +748,7 @@ class TrayApp:
         self.icon = pystray.Icon(
             name=APP_TITLE,
             icon=make_icon_image(),
-            title=APP_TITLE,
+            title=f"{APP_TITLE} {APP_VERSION}",
             menu=self._build_menu(),
             default_action=self.on_icon_click,
         )
